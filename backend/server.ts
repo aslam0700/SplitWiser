@@ -23,41 +23,128 @@ async function startServer() {
     process.exit(1);
   }
 
-  // Get users without passwords
+  // Admin email: set ADMIN_EMAIL in Render environment variables.
+  const ADMIN_EMAIL = (
+    process.env.ADMIN_EMAIL || "aslam@gmail.com"
+  ).toLowerCase();
+
+  // Safely escape text used in regular expressions.
+  const escapeRegex = (value: string) =>
+    value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+  // Remove password from user responses.
+  const safeUser = (user: any) => {
+    const { password, passwordHash, _id, ...details } = user;
+
+    return {
+      ...details,
+      id: _id.toString()
+    };
+  };
+
+  // Get users without passwords.
   app.get("/api/users", async (req, res) => {
     try {
       const users = await db.collection("users").find({}).toArray();
-
-      const safeUsers = users.map((user: any) => {
-        const { password, _id, ...otherDetails } = user;
-        return {
-          ...otherDetails,
-          id: _id.toString()
-        };
-      });
-
-      res.json(safeUsers);
+      res.json(users.map(safeUser));
     } catch (error) {
-      console.error(error);
+      console.error("Get users error:", error);
       res.status(500).json({ error: "Failed to fetch users" });
     }
   });
 
-  // Login
-  app.post("/api/login", async (req, res) => {
-    const { username, password } = req.body;
+  // Register user.
+  app.post(
+    ["/api/register", "/api/users/register", "/api/auth/register"],
+    async (req, res) => {
+      try {
+        const name = String(req.body.name || req.body.username || "").trim();
+        const email = String(req.body.email || "").trim().toLowerCase();
+        const password = String(req.body.password || "");
 
-    if (!username || !password) {
+        if (!name || !password) {
+          return res.status(400).json({
+            error: "Name and password are required"
+          });
+        }
+
+        if (password.length < 6) {
+          return res.status(400).json({
+            error: "Password must contain at least 6 characters"
+          });
+        }
+
+        // Prevent duplicate email registrations.
+        if (email) {
+          const existingUser = await db.collection("users").findOne({
+            email: { $regex: `^${escapeRegex(email)}$`, $options: "i" }
+          });
+
+          if (existingUser) {
+            return res.status(409).json({
+              error: "An account with this email already exists"
+            });
+          }
+        }
+
+        const hashedPassword = await bcrypt.hash(password, 10);
+
+        const role = email === ADMIN_EMAIL ? "admin" : "user";
+
+        const newUser = {
+          name,
+          username: name,
+          email,
+          password: hashedPassword,
+          role,
+          createdAt: new Date()
+        };
+
+        const result = await db.collection("users").insertOne(newUser);
+
+        res.status(201).json({
+          message: "Registration successful",
+          user: {
+            ...newUser,
+            password: undefined,
+            id: result.insertedId.toString()
+          }
+        });
+      } catch (error) {
+        console.error("Registration error:", error);
+        res.status(500).json({
+          error: "Registration failed"
+        });
+      }
+    }
+  );
+
+  // Login user.
+  app.post("/api/login", async (req, res) => {
+    const loginIdentifier = String(
+      req.body.username || req.body.email || req.body.name || ""
+    ).trim();
+
+    const password = String(req.body.password || "");
+
+    if (!loginIdentifier || !password) {
       return res.status(400).json({
         error: "Username and password are required"
       });
     }
 
     try {
+      const identifierRegex = new RegExp(
+        `^${escapeRegex(loginIdentifier)}$`,
+        "i"
+      );
+
       const user = await db.collection("users").findOne({
-        name: {
-          $regex: new RegExp(`^${username.trim()}$`, "i")
-        }
+        $or: [
+          { name: identifierRegex },
+          { username: identifierRegex },
+          { email: identifierRegex }
+        ]
       });
 
       if (!user) {
@@ -66,9 +153,17 @@ async function startServer() {
         });
       }
 
+      const storedPassword = user.password || user.passwordHash;
+
+      if (!storedPassword) {
+        return res.status(401).json({
+          error: "Invalid username or password"
+        });
+      }
+
       const validPassword = await bcrypt.compare(
         password,
-        user.password
+        storedPassword
       );
 
       if (!validPassword) {
@@ -77,40 +172,49 @@ async function startServer() {
         });
       }
 
+      // Preserve existing roles.
+      // The configured admin email always receives admin role.
       const role =
-        user.email?.toLowerCase() === "aslam@gmail.com"
+        String(user.email || "").toLowerCase() === ADMIN_EMAIL
           ? "admin"
-          : "user";
+          : String(user.role || "user").toLowerCase();
 
-      await db.collection("users").updateOne(
-        { _id: user._id },
-        { $set: { role } }
-      );
-
-      const { password: hiddenPassword, _id, ...safeUser } = user;
+      if (user.role !== role) {
+        await db.collection("users").updateOne(
+          { _id: user._id },
+          { $set: { role } }
+        );
+      }
 
       res.json({
-        ...safeUser,
-        id: _id.toString(),
+        message: "Login successful",
+        user: {
+          ...safeUser(user),
+          role
+        },
+        ...safeUser(user),
         role
       });
     } catch (error) {
       console.error("Login error:", error);
-      res.status(500).json({ error: "Login failed" });
+      res.status(500).json({
+        error: "Login failed"
+      });
     }
   });
 
-  // Get expenses
+  // Get expenses.
   app.get("/api/expenses", async (req, res) => {
     try {
       const expenses = await db.collection("expenses").find({}).toArray();
       res.json(expenses);
     } catch (error) {
+      console.error("Get expenses error:", error);
       res.status(500).json({ error: "Failed to fetch expenses" });
     }
   });
 
-  // Add expense
+  // Add expense.
   app.post("/api/expenses", async (req, res) => {
     try {
       const newExpense = req.body;
@@ -121,11 +225,12 @@ async function startServer() {
         _id: result.insertedId
       });
     } catch (error) {
+      console.error("Add expense error:", error);
       res.status(500).json({ error: "Failed to save expense" });
     }
   });
 
-  // Delete expense
+  // Delete expense.
   app.delete("/api/expenses/:id", async (req, res) => {
     const { id } = req.params;
     const { role } = req.query;
@@ -152,12 +257,12 @@ async function startServer() {
         res.status(404).json({ error: "Expense not found" });
       }
     } catch (error) {
-      console.error(error);
+      console.error("Delete expense error:", error);
       res.status(500).json({ error: "Failed to delete expense" });
     }
   });
 
-  // Frontend
+  // Frontend.
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -167,6 +272,7 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), "dist");
+
     app.use(express.static(distPath));
 
     app.get("*", (req, res) => {
@@ -175,7 +281,7 @@ async function startServer() {
   }
 
   app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Server running on http://localhost:${PORT}`);
+    console.log(`Server running on port ${PORT}`);
   });
 }
 
