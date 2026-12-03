@@ -1,5 +1,18 @@
 
-  // Login user with bcrypt verification and safe diagnostics.
+ import express from "express";
+import { createServer as createViteServer } from "vite";
+import path from "path";
+import cors from "cors";
+import bcrypt from "bcryptjs";
+import { connectToDatabase } from "./db.ts";
+
+async function startServer() {
+  const app = express();
+  const PORT = Number(process.env.PORT) || 3000;
+
+  app.use(cors());
+  app.use(express.json());
+ // Login user with bcrypt verification and safe diagnostics.
   app.post("/api/login", async (req, res) => {
     const loginIdentifier = String(
       req.body.username ||
