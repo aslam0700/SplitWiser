@@ -1,0 +1,84 @@
+@import "tailwindcss";
+
+@import "tailwindcss";
+
+/* SplitWiser Green Theme */
+
+:root {
+  --primary-green: #ee72c9;
+  --dark-green: #78f0a4;
+  --light-green: #8af5af;
+  --background: #f0fdf4;
+  --text-dark: #e0f0e6;
+}
+
+/* Main website */
+body {
+  background-color: var(--background);
+  color: #1f2937;
+}
+
+/* Buttons */
+button {
+  background-color: var(--primary-green);
+  color: white;
+  border: none;
+  border-radius: 8px;
+  padding: 10px 18px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+button:hover {
+  background-color: var(--dark-green);
+  transform: translateY(-1px);
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* Input fields */
+input,
+select,
+textarea {
+  border: 1px solid #bbf7d0;
+  border-radius: 8px;
+  padding: 10px;
+  outline: none;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: var(--primary-green);
+  box-shadow: 0 0 0 3px #16a34a22;
+}
+
+/* Cards */
+.card {
+  background: white;
+  border: 1px solid #dcfce7;
+  border-radius: 12px;
+}
+
+/* Green highlights */
+.text-green {
+  color: var(--primary-green);
+}
+
+.bg-green {
+  background-color: var(--light-green);
+}
+
+/* Links */
+a {
+  color: var(--dark-green);
+}
+
+a:hover {
+  color: var(--primary-green);
+}
