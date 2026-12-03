@@ -23,18 +23,21 @@ async function startServer() {
     process.exit(1);
   }
 
-  // Admin email: set ADMIN_EMAIL in Render environment variables.
   const ADMIN_EMAIL = (
     process.env.ADMIN_EMAIL || "aslam@gmail.com"
   ).toLowerCase();
 
-  // Safely escape text used in regular expressions.
   const escapeRegex = (value: string) =>
     value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-  // Remove password from user responses.
+  // Never send passwords to the frontend.
   const safeUser = (user: any) => {
-    const { password, passwordHash, _id, ...details } = user;
+    const {
+      password,
+      passwordHash,
+      _id,
+      ...details
+    } = user;
 
     return {
       ...details,
@@ -42,7 +45,7 @@ async function startServer() {
     };
   };
 
-  // Get users without passwords.
+  // Get users.
   app.get("/api/users", async (req, res) => {
     try {
       const users = await db.collection("users").find({}).toArray();
@@ -58,8 +61,14 @@ async function startServer() {
     ["/api/register", "/api/users/register", "/api/auth/register"],
     async (req, res) => {
       try {
-        const name = String(req.body.name || req.body.username || "").trim();
-        const email = String(req.body.email || "").trim().toLowerCase();
+        const name = String(
+          req.body.name || req.body.username || ""
+        ).trim();
+
+        const email = String(
+          req.body.email || ""
+        ).trim().toLowerCase();
+
         const password = String(req.body.password || "");
 
         if (!name || !password) {
@@ -74,10 +83,12 @@ async function startServer() {
           });
         }
 
-        // Prevent duplicate email registrations.
         if (email) {
           const existingUser = await db.collection("users").findOne({
-            email: { $regex: `^${escapeRegex(email)}$`, $options: "i" }
+            email: {
+              $regex: `^${escapeRegex(email)}$`,
+              $options: "i"
+            }
           });
 
           if (existingUser) {
@@ -87,6 +98,7 @@ async function startServer() {
           }
         }
 
+        // Always hash new passwords.
         const hashedPassword = await bcrypt.hash(password, 10);
 
         const role = email === ADMIN_EMAIL ? "admin" : "user";
@@ -102,13 +114,15 @@ async function startServer() {
 
         const result = await db.collection("users").insertOne(newUser);
 
+        const savedUser = {
+          ...newUser,
+          _id: result.insertedId
+        };
+
         res.status(201).json({
           message: "Registration successful",
-          user: {
-            ...newUser,
-            password: undefined,
-            id: result.insertedId.toString()
-          }
+          user: safeUser(savedUser),
+          ...safeUser(savedUser)
         });
       } catch (error) {
         console.error("Registration error:", error);
@@ -122,7 +136,10 @@ async function startServer() {
   // Login user.
   app.post("/api/login", async (req, res) => {
     const loginIdentifier = String(
-      req.body.username || req.body.email || req.body.name || ""
+      req.body.username ||
+      req.body.email ||
+      req.body.name ||
+      ""
     ).trim();
 
     const password = String(req.body.password || "");
@@ -155,16 +172,27 @@ async function startServer() {
 
       const storedPassword = user.password || user.passwordHash;
 
-      if (!storedPassword) {
+      if (typeof storedPassword !== "string" || !storedPassword) {
         return res.status(401).json({
           error: "Invalid username or password"
         });
       }
 
-      const validPassword = await bcrypt.compare(
-        password,
-        storedPassword
-      );
+      // Detect bcrypt hashes.
+      const isBcryptHash = /^\$2[aby]\$\d{2}\$/.test(storedPassword);
+
+      let validPassword = false;
+
+      if (isBcryptHash) {
+        // Existing encrypted password.
+        validPassword = await bcrypt.compare(
+          password,
+          storedPassword
+        );
+      } else {
+        // Temporary support for old plain-text passwords.
+        validPassword = password === storedPassword;
+      }
 
       if (!validPassword) {
         return res.status(401).json({
@@ -172,29 +200,58 @@ async function startServer() {
         });
       }
 
-      // Preserve existing roles.
-      // The configured admin email always receives admin role.
+      // Determine user role.
       const role =
         String(user.email || "").toLowerCase() === ADMIN_EMAIL
           ? "admin"
           : String(user.role || "user").toLowerCase();
 
+      const updateFields: any = {};
+      const unsetFields: any = {};
+
+      // Automatically migrate plain-text passwords to bcrypt.
+      if (!isBcryptHash) {
+        updateFields.password = await bcrypt.hash(password, 10);
+        unsetFields.passwordHash = "";
+        console.log("Legacy password securely migrated for a user");
+      }
+
       if (user.role !== role) {
+        updateFields.role = role;
+      }
+
+      const updateOperation: any = {};
+
+      if (Object.keys(updateFields).length > 0) {
+        updateOperation.$set = updateFields;
+      }
+
+      if (
+        Object.keys(unsetFields).length > 0 &&
+        user.passwordHash
+      ) {
+        updateOperation.$unset = unsetFields;
+      }
+
+      if (Object.keys(updateOperation).length > 0) {
         await db.collection("users").updateOne(
           { _id: user._id },
-          { $set: { role } }
+          updateOperation
         );
       }
 
-      res.json({
-        message: "Login successful",
-        user: {
-          ...safeUser(user),
-          role
-        },
-        ...safeUser(user),
+      const responseUser = safeUser({
+        ...user,
         role
       });
+
+      res.json({
+        message: "Login successful",
+        user: responseUser,
+        ...responseUser,
+        role
+      });
+
     } catch (error) {
       console.error("Login error:", error);
       res.status(500).json({
@@ -247,18 +304,26 @@ async function startServer() {
       const result = await db.collection("expenses").deleteOne({
         $or: [
           { id },
-          ...(ObjectId.isValid(id) ? [{ _id: new ObjectId(id) }] : [])
+          ...(ObjectId.isValid(id)
+            ? [{ _id: new ObjectId(id) }]
+            : [])
         ]
       });
 
       if (result.deletedCount === 1) {
-        res.json({ message: "Expense deleted successfully" });
+        res.json({
+          message: "Expense deleted successfully"
+        });
       } else {
-        res.status(404).json({ error: "Expense not found" });
+        res.status(404).json({
+          error: "Expense not found"
+        });
       }
     } catch (error) {
       console.error("Delete expense error:", error);
-      res.status(500).json({ error: "Failed to delete expense" });
+      res.status(500).json({
+        error: "Failed to delete expense"
+      });
     }
   });
 
